@@ -1,6 +1,6 @@
 {
   "pluginName": "JSON工坊",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "JSON工坊 FunJSON：离线 JSON 五视图工作台，支持编辑/树形/嵌套表格/栏列/差异对比、JSONPath 查询、智能修复与多语言类型生成",
   "author": "farfarfun",
   "main": "dist/index.html",
