@@ -1,4 +1,4 @@
-<p align="center"><img src="utools/logo.png" width="88" alt="JSON工坊"></p>
+<p align="center"><img src="https://farfarfun.com/brand/png/icon/funjson-256.png" width="88" alt="JSON工坊"></p>
 <h1 align="center">JSON工坊 · FunJSON</h1>
 <p align="center">离线 JSON 五视图工作台：编辑、树形、3 级嵌套表格、栏列探索、语义差异对比、RFC 9535 JSONPath 与多语言类型生成。</p>
 <p align="center"><a href="https://farfarfun.github.io/packages/utools-funjson/">产品主页</a> · <a href="https://github.com/farfarfun-utools/utools-funjson/actions">构建与截图</a> · <a href="https://github.com/farfarfun-utools/utools-funjson/issues">反馈问题</a> · <a href="https://github.com/farfarfun-utools/utools-plugins">更多插件</a></p>
