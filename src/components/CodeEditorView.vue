@@ -220,7 +220,7 @@ onMounted(() => {
   const state = EditorState.create({
     doc: props.modelValue,
     extensions: [
-      EditorView.contentAttributes.of({ 'aria-label': 'JSON' }),
+      EditorView.contentAttributes.of({ 'aria-label': 'JSON', tabindex: '0' }),
       lineNumbers(),
       foldGutter({
         markerDOM(open) {

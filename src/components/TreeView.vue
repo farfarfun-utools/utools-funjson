@@ -199,6 +199,7 @@ function handleCopyValue(val: unknown) {
 
 .tree-search-box {
   display: flex;
+  min-width: 0;
   align-items: center;
   flex: 1;
   max-width: 240px;
