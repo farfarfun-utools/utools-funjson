@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import logoUrl from '../utools/logo.png'
 import AppIcon, { type IconName } from './components/AppIcon.vue'
 import CodeEditorView from './components/CodeEditorView.vue'
@@ -10,7 +10,8 @@ import SettingsModal from './components/SettingsModal.vue'
 import TableView from './components/TableView.vue'
 import ToolboxView from './components/ToolboxView.vue'
 import TreeView from './components/TreeView.vue'
-import { repairJsonWithAi } from './lib/ai-repair'
+import RepairReview from './components/RepairReview.vue'
+import { confirmRepair, repairJsonWithAi, repairTarget } from './lib/ai-repair'
 import { registerFunJsonAiTools } from './lib/ai-tools'
 import {
   DATA_FORMATS,
@@ -43,7 +44,12 @@ import {
   type WorkspaceState,
 } from './lib/storage'
 
-const workspace = ref<WorkspaceState>(loadWorkspace())
+const readFailed = ref(false)
+const saveFailed = ref(false)
+const workspace = ref<WorkspaceState>(loadWorkspace(() => { readFailed.value = true }))
+const reviewing = ref(false)
+const repairing = ref(false)
+const review = shallowRef<{ tab: TabItem; output: string } | null>(null)
 const sidebarCollapsed = ref(false)
 const mobileNavOpen = ref(false)
 const showHistory = ref(false)
@@ -110,6 +116,8 @@ const activeTab = computed<TabItem>(() => {
   return found ?? workspace.value.tabs[0]
 })
 
+// Every edit replaces the tab object, even a same-millisecond edit or an undo.
+const canApply = computed(() => review.value?.tab === activeTab.value && !inToolbox.value)
 const locale = computed(() => workspace.value.settings.locale)
 const inToolbox = computed(() => workspace.value.activeTool !== null)
 const currentTool = computed<ToolId>(() => workspace.value.activeTool ?? 'types')
@@ -152,10 +160,16 @@ function applyThemeAttribute() {
 }
 
 function scheduleSave() {
+  if (readFailed.value) return
   if (saveTimer) clearTimeout(saveTimer)
-  saveTimer = setTimeout(() => {
-    saveWorkspace(workspace.value)
-  }, 250)
+  saveTimer = setTimeout(flushSave, 250)
+}
+
+function flushSave() {
+  if (!saveTimer) return
+  clearTimeout(saveTimer)
+  saveTimer = null
+  saveFailed.value = !saveWorkspace(workspace.value)
 }
 
 watch(
@@ -164,7 +178,7 @@ watch(
     applyThemeAttribute()
     scheduleSave()
   },
-  { deep: true },
+  { deep: true, flush: 'sync' },
 )
 
 function updateActiveTab(updater: (tab: TabItem) => TabItem) {
@@ -302,31 +316,52 @@ function handleMinify() {
 }
 
 async function handleRepair() {
+  if (repairing.value) return
+  if (review.value) {
+    reviewing.value = true
+    return
+  }
+  const tab = activeTab.value
+  const ai = workspace.value.settings.ai
   try {
-    if (workspace.value.settings.ai.provider === 'local') {
-      const res = repairJsonLocal(activeTab.value.content, activeTab.value.indent)
-      if (res.output !== activeTab.value.content) {
+    if (ai.provider === 'local') {
+      const res = repairJsonLocal(tab.content, tab.indent)
+      if (res.output !== tab.content) {
         snapshotActiveTab(t(locale.value, 'tool.repair'))
         setActiveContent(res.output)
       }
-      notify(locale.value === 'en' ? 'Repaired JSON locally' : '已完成本地 JSON 修复', 'success')
-    } else {
-      const res = await repairJsonWithAi(activeTab.value.content, {
-        ...workspace.value.settings.ai,
-        indent: activeTab.value.indent,
-      })
-      if (res.output !== activeTab.value.content) {
-        snapshotActiveTab(t(locale.value, 'tool.repair'))
-        setActiveContent(res.output)
-      }
-      notify(
-        locale.value === 'en' ? `Repaired via ${res.source}` : `已修复（引擎：${res.source}）`,
-        'success',
-      )
+      notify(locale.value === 'en' ? 'Repaired locally' : '已完成本地修复', 'success')
+      return
     }
+    if (!confirmRepair(ai, locale.value)) return
+    repairing.value = true
+    const res = await repairJsonWithAi(tab.content, { ...ai, indent: tab.indent })
+    if (res.output === tab.content) {
+      notify(locale.value === 'en' ? 'No changes' : '内容没有变化')
+      return
+    }
+    review.value = { tab, output: res.output }
+    reviewing.value = canApply.value && !showSettings.value && !showHistory.value
+    if (res.source === 'local') notify(locale.value === 'en' ? 'Used local fallback' : '已改用本地修复')
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Repair failed', 'error')
+  } finally {
+    repairing.value = false
   }
+}
+
+function acceptRepair(content: string, asCopy: boolean) {
+  if (!review.value) return
+  if (asCopy) {
+    openNewTab({ title: review.value.tab.title + ' · JSON', content, format: 'json' })
+    workspace.value.viewMode = 'code'
+  } else {
+    if (!canApply.value) return
+    snapshotActiveTab(t(locale.value, 'tool.repair'))
+    setActiveContent(content)
+  }
+  review.value = null
+  reviewing.value = false
 }
 
 function handleSortKeys() {
@@ -544,6 +579,12 @@ function handlePluginEnter(action: { code: string; type: string; payload: unknow
   }
   if (action.code === 'funjson') {
     workspace.value.activeTool = null
+    if (typeof action.payload === 'string' && action.payload.toLowerCase() === 'jsonpath') {
+      if (!isJsonLike.value) openNewTab()
+      workspace.value.viewMode = 'code'
+      jsonPathOpen.value = true
+      nextTick(() => codeEditorRef.value?.focusJsonPath())
+    }
   }
 }
 
@@ -563,15 +604,8 @@ async function handleDrop(event: DragEvent) {
 }
 
 function handleKeydown(event: KeyboardEvent) {
+  if (showSettings.value || showHistory.value || reviewing.value) return
   if (event.key === 'Escape') {
-    if (showSettings.value) {
-      showSettings.value = false
-      return
-    }
-    if (showHistory.value) {
-      showHistory.value = false
-      return
-    }
     if (showSampleMenu.value) {
       showSampleMenu.value = false
       return
@@ -624,6 +658,7 @@ onMounted(() => {
     mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
     mediaQuery.addEventListener?.('change', onMediaChange)
   }
+  window.addEventListener('pagehide', flushSave)
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('click', handleDocumentClick)
 })
@@ -631,10 +666,11 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unsubscribeEnter?.()
   mediaQuery?.removeEventListener?.('change', onMediaChange)
+  window.removeEventListener('pagehide', flushSave)
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('click', handleDocumentClick)
   if (toastTimer) clearTimeout(toastTimer)
-  if (saveTimer) clearTimeout(saveTimer)
+  flushSave()
 })
 </script>
 
@@ -917,6 +953,7 @@ onBeforeUnmount(() => {
             type="button"
             class="ghost-btn xs"
             data-testid="btn-repair"
+            :disabled="repairing"
             :title="locale === 'en' ? 'Repair JSON' : '修复 JSON'"
             @click="handleRepair"
           >
@@ -982,6 +1019,19 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <div v-if="readFailed || saveFailed" class="notice" role="alert">
+        <span v-if="readFailed">{{ locale === 'en' ? 'Could not read workspace. Saving paused.' : '无法读取旧工作区，已暂停保存' }}</span>
+        <span v-else>{{ locale === 'en' ? 'Not saved. Keep a copy before closing.' : '工作区未保存，关闭前请另存' }}</span>
+        <button class="pill-btn xs" type="button" @click="handleExportFile()">{{ locale === 'en' ? 'Export tab' : '另存当前标签' }}</button>
+        <button class="pill-btn xs" type="button" @click="handleExportFile({ filename: 'comparison.txt', content: activeTab.diffRight })">{{ locale === 'en' ? 'Export right' : '另存对比栏' }}</button>
+        <button v-if="saveFailed" type="button" class="ghost-btn xs" @click="scheduleSave">{{ locale === 'en' ? 'Retry' : '重试' }}</button>
+      </div>
+      <div v-if="repairing || review" class="notice" role="status">
+        <span v-if="repairing">{{ locale === 'en' ? 'Repairing…' : '正在修复…' }}</span>
+        <button v-else-if="review" type="button" class="pill-btn soft xs" data-testid="review-open" @click="reviewing = true">
+          {{ locale === 'en' ? 'Review changes' : '检查修复结果' }} · {{ review.tab.title }}
+        </button>
+      </div>
       <!-- Main Workspace Pane -->
       <main class="main-pane">
         <ToolboxView
@@ -1001,6 +1051,7 @@ onBeforeUnmount(() => {
         <CodeEditorView
           v-else-if="workspace.viewMode === 'code'"
           ref="codeEditorRef"
+          :key="activeTab.id"
           :model-value="activeTab.content"
           :format="activeTab.format"
           :settings="workspace.settings"
@@ -1120,11 +1171,14 @@ onBeforeUnmount(() => {
             <span class="status-item tabular hide-xs">Ln {{ cursorPos.line }}, Col {{ cursorPos.col }}</span>
             <span class="status-sep hide-xs">·</span>
           </template>
-          <span class="status-item tabular">
+          <span class="status-item tabular hide-xs">
             {{ activeStats.lines }} {{ locale === 'en' ? 'lines' : '行' }} · {{ activeStats.size }}
           </span>
-          <span class="status-sep">·</span>
-          <span class="offline-pill">
+          <span class="status-sep hide-xs">·</span>
+          <span v-if="workspace.settings.ai.provider !== 'local'" class="status-item remote" :title="repairTarget(workspace.settings.ai)">
+            AI · {{ repairTarget(workspace.settings.ai) }}
+          </span>
+          <span v-else class="offline-pill">
             <span class="offline-dot" />
             <span>{{ locale === 'en' ? 'Offline' : '离线' }}</span>
           </span>
@@ -1137,6 +1191,8 @@ onBeforeUnmount(() => {
       ref="fileInputRef"
       type="file"
       class="sr-only"
+      :aria-label="t(locale, 'action.open')"
+      tabindex="-1"
       accept=".json,.json5,.jsonc,.ndjson,.jsonl,.txt"
       @change="handleBrowserFilePick"
     />
@@ -1146,6 +1202,16 @@ onBeforeUnmount(() => {
       {{ toast.message }}
     </div>
 
+    <RepairReview
+      v-if="review && reviewing"
+      :title="review.tab.title"
+      :input="review.tab.content"
+      :output="review.output"
+      :can-apply="canApply"
+      :locale="locale"
+      @close="review = null; reviewing = false"
+      @accept="acceptRepair"
+    />
     <!-- Modals -->
     <HistoryModal
       :open="showHistory"
@@ -1696,6 +1762,15 @@ onBeforeUnmount(() => {
   height: 14px;
   background: var(--border);
   margin: 0 3px;
+}
+
+.notice { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 10px; background: var(--accent-soft); font-size: 12px; }
+.notice button, .remote { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.remote { max-width: 22vw; }
+@media (max-width: 565px) {
+  .action-buttons button:not([data-testid="btn-format"]):not(:last-child) span,
+  .action-buttons:first-child button:last-child span { display: none; }
+  .action-buttons:first-child { min-width: 0; flex-shrink: 1; overflow-x: auto; }
 }
 
 /* Main Workspace Pane */

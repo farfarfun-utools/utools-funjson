@@ -1,7 +1,9 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import App from '../src/App.vue'
+import RepairReview from '../src/components/RepairReview.vue'
+import { createDefaultWorkspace, createTab, loadWorkspace, pushTabHistory, saveWorkspace } from '../src/lib/storage'
 
 function setupMockStorage() {
   const store = new Map<string, string>()
@@ -229,5 +231,81 @@ describe('App.vue workbench integration', () => {
     expect(wrapper.findAll('[role="tab"]')[2].text()).toContain('NDJSON')
 
     wrapper.unmount()
+  })
+
+  it('round trips full documents, both panes and large snapshots, without compacting on quota failure', async () => {
+    const state = createDefaultWorkspace()
+    for (const length of [250000, 250001, 260008]) {
+      const content = JSON.stringify('x'.repeat(length - 2))
+      state.tabs[0] = pushTabHistory(createTab({ content, diffRight: content + '🙂' }))
+      expect(saveWorkspace(state)).toBe(true)
+      expect(loadWorkspace().tabs[0]).toEqual(state.tabs[0])
+    }
+    const original = loadWorkspace()
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    expect(saveWorkspace(createDefaultWorkspace())).toBe(false)
+    expect(loadWorkspace()).toEqual(original)
+    const wrapper = mount(App)
+    await wrapper.get('[data-testid="new-tab-btn"]').trigger('click')
+    window.dispatchEvent(new Event('pagehide'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('工作区未保存')
+    wrapper.unmount()
+    expect(loadWorkspace()).toEqual(original)
+  })
+
+  it('does not replace an unreadable workspace with a demo', async () => {
+    localStorage.setItem('funjson.workspace.v1', '{bad')
+    const wrapper = mount(App)
+    await wrapper.get('[data-testid="new-tab-btn"]').trigger('click')
+    wrapper.unmount()
+    expect(localStorage.getItem('funjson.workspace.v1')).toBe('{bad')
+  })
+
+  it.each(['switch', 'edit', 'close', 'apply'])('reviews a delayed repair safely on %s', async (action) => {
+    const state = createDefaultWorkspace()
+    state.settings.ai.provider = 'utools-ai'
+    state.tabs = [createTab({ id: 'a', content: '{bad}' }), createTab({ id: 'b', content: '{"b":2}' })]
+    state.activeTabId = 'a'
+    saveWorkspace(state)
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    let reply!: (text: string) => void
+    window.utools = { ai: () => new Promise<string>(resolve => { reply = resolve }) }
+    const wrapper = mount(App)
+    const click = (id: string) => wrapper.get('[data-testid="' + id + '"]').trigger('click')
+    await click('btn-repair')
+    if (action === 'switch') await click('tab-b')
+    if (action === 'close') await wrapper.get('[data-testid="tab-a"] .tab-close').trigger('click')
+    if (action === 'edit') {
+      await click('view-diff')
+      await wrapper.get('[aria-label="Diff left input"]').setValue('{"new":1}')
+    }
+    reply('{"a":1}')
+    await flushPromises()
+    if (action !== 'apply') await click('review-open')
+    expect(wrapper.get('[data-testid="review-apply"]').attributes('disabled') !== undefined).toBe(action !== 'apply')
+    await click(action === 'apply' ? 'review-apply' : 'review-copy')
+    wrapper.unmount()
+    const tabs = loadWorkspace().tabs
+    expect(tabs.find(x => x.id === 'b')?.content).toBe('{"b":2}')
+    const original = tabs.find(x => x.id === 'a')
+    if (action === 'apply') {
+      expect(original?.history[0].content).toBe('{bad}')
+      expect(JSON.parse(original!.content)).toEqual({ a: 1 })
+    } else {
+      expect(original?.content).toBe(action === 'close' ? undefined : action === 'switch' ? '{bad}' : '{"new":1}')
+      expect(JSON.parse(tabs.at(-1)!.content)).toEqual({ a: 1 })
+    }
+  })
+
+  it('keeps unchecked changes and rejects invalid partial JSON', async () => {
+    const w = mount(RepairReview, { props: { input: '{\n"a": 1,\n"b":\n}', output: '{\n"a": 2,\n"b": 3\n}', locale: 'zh-CN', title: 'test', canApply: true } })
+    const inputs = w.findAll('input')
+    await inputs[0].setValue(false)
+    await w.get('[data-testid="review-apply"]').trigger('click')
+    expect(JSON.parse(w.emitted('accept')![0][0] as string)).toEqual({ a: 1, b: 3 })
+    await inputs[1].setValue(false)
+    expect(w.get('[data-testid="review-apply"]').attributes('disabled')).toBeDefined()
+    w.unmount()
   })
 })

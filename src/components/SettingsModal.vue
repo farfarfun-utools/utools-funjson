@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vModal } from '../lib/modal'
 import { t } from '../lib/i18n'
 import type { FunJsonSettings } from '../lib/storage'
 import AppIcon from './AppIcon.vue'
@@ -53,10 +54,10 @@ function patchAi(partial: Partial<FunJsonSettings['ai']>) {
 </script>
 
 <template>
-  <div v-if="open" class="modal-backdrop" data-testid="settings-modal" @click.self="emit('close')">
-    <div class="modal-card" role="dialog" aria-modal="true">
+  <dialog v-if="open" v-modal class="modal-backdrop" aria-labelledby="settings-title" @cancel.prevent="emit('close')" data-testid="settings-modal" @click.self="emit('close')">
+    <div class="modal-card">
       <div class="modal-header">
-        <h3 class="modal-title">{{ t(settings.locale, 'action.settings') }}</h3>
+        <h3 id="settings-title" class="modal-title">{{ t(settings.locale, 'action.settings') }}</h3>
         <button type="button" class="icon-btn" aria-label="Close" @click="emit('close')">
           <AppIcon name="x" :size="15" />
         </button>
@@ -299,7 +300,7 @@ function patchAi(partial: Partial<FunJsonSettings['ai']>) {
         </button>
       </div>
     </div>
-  </div>
+  </dialog>
 </template>
 
 <style scoped>

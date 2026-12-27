@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vModal } from '../lib/modal'
 import { computed, ref, watch } from 'vue'
 import { computeDiff } from '../lib/diff'
 import type { Locale } from '../lib/i18n'
@@ -61,10 +62,10 @@ function formatSize(content: string): string {
 </script>
 
 <template>
-  <div v-if="open" class="modal-backdrop" data-testid="history-modal" @click.self="emit('close')">
-    <div class="modal-card history-card" role="dialog" aria-modal="true">
+  <dialog v-if="open" v-modal class="modal-backdrop" aria-labelledby="history-title" @cancel.prevent="emit('close')" data-testid="history-modal" @click.self="emit('close')">
+    <div class="modal-card history-card">
       <div class="modal-header">
-        <h3 class="modal-title">
+        <h3 id="history-title" class="modal-title">
           {{ locale === 'en' ? 'Tab History Snapshots' : '当前标签历史快照' }}
         </h3>
         <button type="button" class="icon-btn" aria-label="Close" @click="emit('close')">
@@ -135,7 +136,7 @@ function formatSize(content: string): string {
         </button>
       </div>
     </div>
-  </div>
+  </dialog>
 </template>
 
 <style scoped>

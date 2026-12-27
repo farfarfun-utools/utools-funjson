@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { repairJsonWithAi } from '../lib/ai-repair'
+import { computed, ref, watch } from 'vue'
+import { confirmRepair, repairJsonWithAi } from '../lib/ai-repair'
 import { computeDiff } from '../lib/diff'
 import { repairJsonLocal, type DataFormat, type IndentOption } from '../lib/formats'
 import { t } from '../lib/i18n'
@@ -87,7 +87,17 @@ const repairDiff = computed(() =>
   repairOutput.value ? computeDiff(repairInput.value, repairOutput.value) : null,
 )
 
+let repairVersion = 0
+watch(repairInput, () => {
+  repairVersion++
+  repairOutput.value = ''
+  repairSource.value = null
+  repairError.value = ''
+}, { flush: 'sync' })
+
 async function runRepair(useAi = false) {
+  if (repairBusy.value) return
+  const version = repairVersion
   repairError.value = ''
   repairBusy.value = true
   try {
@@ -96,15 +106,17 @@ async function runRepair(useAi = false) {
       repairOutput.value = res.output
       repairSource.value = 'local'
     } else {
+      if (!confirmRepair(props.settings.ai, props.settings.locale)) return
       const res = await repairJsonWithAi(repairInput.value, {
         ...props.settings.ai,
         indent: props.indent,
       })
+      if (version !== repairVersion) return
       repairOutput.value = res.output
       repairSource.value = res.source
     }
   } catch (err) {
-    repairError.value = err instanceof Error ? err.message : 'Repair failed'
+    if (version === repairVersion) repairError.value = err instanceof Error ? err.message : 'Repair failed'
   } finally {
     repairBusy.value = false
   }
