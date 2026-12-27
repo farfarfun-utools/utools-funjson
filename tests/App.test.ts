@@ -164,6 +164,12 @@ describe('App.vue workbench integration', () => {
     await tabs[0].trigger('click')
     expect(tabs[0].attributes('aria-selected')).toBe('true')
 
+    expect(wrapper.get('[role="tablist"]').find('[data-testid="new-tab-btn"]').exists()).toBe(false)
+    await tabs[0].trigger('keydown', { key: 'ArrowLeft' })
+    expect(tabs[1].attributes('aria-selected')).toBe('true')
+    await tabs[1].trigger('keydown', { key: 'Home' })
+    expect(tabs[0].attributes('tabindex')).toBe('0')
+
     // Close second tab
     await tabs[1].find('.tab-close').trigger('click')
     expect(wrapper.findAll('[role="tab"]')).toHaveLength(1)

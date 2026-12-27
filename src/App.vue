@@ -52,6 +52,15 @@ const repairing = ref(false)
 const review = shallowRef<{ tab: TabItem; output: string } | null>(null)
 const sidebarCollapsed = ref(false)
 const mobileNavOpen = ref(false)
+const menuButton = ref<HTMLButtonElement>()
+const navigation = ref<HTMLElement>()
+
+watch(mobileNavOpen, (open) => {
+  if (!open) return menuButton.value?.focus()
+  const nav = navigation.value
+  const current = nav?.querySelector<HTMLElement>('[aria-current="page"]') ?? nav?.querySelector<HTMLElement>('.nav-link')
+  current?.focus()
+}, { flush: 'post' })
 const showHistory = ref(false)
 const showSettings = ref(false)
 const showSampleMenu = ref(false)
@@ -231,6 +240,19 @@ function openNewTab(opts?: {
   workspace.value.activeTabId = tab.id
   workspace.value.activeTool = null
   showSampleMenu.value = false
+}
+
+function selectTab(id: string) {
+  workspace.value.activeTabId = id
+  workspace.value.activeTool = null
+}
+
+function moveTab(event: KeyboardEvent, index: number) {
+  const tabs = workspace.value.tabs
+  const target = (event.currentTarget as HTMLElement).parentElement
+  const next = (index + tabs.length) % tabs.length
+  selectTab(tabs[next].id)
+  target?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus()
 }
 
 function closeTab(id: string) {
@@ -691,6 +713,8 @@ onBeforeUnmount(() => {
 
     <!-- Left Collapsible Studio Navigation Sidebar -->
     <aside
+      ref="navigation"
+      id="workbench-nav"
       class="workbench-nav"
       :class="{ collapsed: sidebarCollapsed, 'mobile-open': mobileNavOpen }"
       aria-label="Primary navigation"
@@ -811,40 +835,38 @@ onBeforeUnmount(() => {
     </aside>
 
     <!-- Right Workspace Frame -->
-    <div class="workspace-frame">
+    <div class="workspace-frame" @focusin="mobileNavOpen = false">
       <!-- Top Browser-Style Tab Bar -->
       <header class="workspace-tab-bar">
         <button
           type="button"
+          ref="menuButton"
           class="icon-btn mobile-menu-btn"
+          aria-controls="workbench-nav"
+          :aria-expanded="mobileNavOpen"
           :aria-label="locale === 'en' ? 'Toggle navigation' : '切换导航'"
           @click="mobileNavOpen = !mobileNavOpen"
         >
           <AppIcon name="panel-left" :size="15" />
         </button>
 
-        <div class="tabs-strip" role="tablist">
+        <div class="tabs-strip" role="tablist" :aria-label="locale === 'en' ? 'Documents' : '文档'">
           <div
-            v-for="tab in workspace.tabs"
+            v-for="(tab, index) in workspace.tabs"
             :key="tab.id"
             class="tab-item"
             :class="{ active: !inToolbox && tab.id === activeTab.id }"
             role="tab"
-            tabindex="0"
+            :tabindex="tab.id === activeTab.id ? 0 : -1"
             :aria-selected="!inToolbox && tab.id === activeTab.id"
             :data-testid="`tab-${tab.id}`"
-            @click="
-              workspace.activeTabId = tab.id;
-              workspace.activeTool = null;
-            "
-            @keydown.enter.self="
-              workspace.activeTabId = tab.id;
-              workspace.activeTool = null;
-            "
-            @keydown.space.prevent.self="
-              workspace.activeTabId = tab.id;
-              workspace.activeTool = null;
-            "
+            @click="selectTab(tab.id)"
+            @keydown.enter.self="selectTab(tab.id)"
+            @keydown.space.self.prevent="selectTab(tab.id)"
+            @keydown.left.self.prevent="moveTab($event, index - 1)"
+            @keydown.right.self.prevent="moveTab($event, index + 1)"
+            @keydown.home.self.prevent="moveTab($event, 0)"
+            @keydown.end.self.prevent="moveTab($event, -1)"
             @dblclick="startRename(tab)"
           >
             <span class="tab-fmt mono">{{ getFormatMeta(tab.format).shortLabel }}</span>
@@ -853,6 +875,7 @@ onBeforeUnmount(() => {
               v-model="renameDraft"
               type="text"
               class="tab-rename-input"
+              :aria-label="locale === 'en' ? 'Tab name' : '标签名'"
               @click.stop
               @blur="commitRename(tab.id)"
               @keydown.enter="commitRename(tab.id)"
@@ -862,52 +885,52 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="tab-close"
-              :aria-label="t(locale, 'action.closeTab')"
+              :aria-label="t(locale, 'action.closeTab') + ' ' + tab.title"
               @click.stop="closeTab(tab.id)"
             >
               <AppIcon name="x" :size="11" />
             </button>
           </div>
+        </div>
 
+        <button
+          type="button"
+          class="icon-btn new-tab-btn"
+          data-testid="new-tab-btn"
+          :title="t(locale, 'action.newTab')"
+          :aria-label="t(locale, 'action.newTab')"
+          @click="openNewTab()"
+        >
+          <AppIcon name="plus" :size="14" />
+        </button>
+
+        <div class="sample-wrap" @click.stop>
           <button
             type="button"
-            class="icon-btn new-tab-btn"
-            data-testid="new-tab-btn"
-            :title="t(locale, 'action.newTab')"
-            :aria-label="t(locale, 'action.newTab')"
-            @click="openNewTab()"
+            class="ghost-btn xs sample-trigger"
+            data-testid="sample-menu-btn"
+            @click="showSampleMenu = !showSampleMenu"
           >
-            <AppIcon name="plus" :size="14" />
+            <span>{{ locale === 'en' ? 'Samples' : '示例' }}</span>
+            <AppIcon name="chevron-down" :size="12" />
           </button>
-
-          <div class="sample-wrap" @click.stop>
-            <button
-              type="button"
-              class="ghost-btn xs sample-trigger"
-              data-testid="sample-menu-btn"
-              @click="showSampleMenu = !showSampleMenu"
-            >
-              <span>{{ locale === 'en' ? 'Samples' : '示例' }}</span>
-              <AppIcon name="chevron-down" :size="12" />
+          <div v-if="showSampleMenu" class="sample-menu">
+            <button type="button" class="menu-item" @click="loadSample('json')">
+              <span class="menu-badge mono">JSON</span>
+              <span>{{ locale === 'en' ? 'Users & Nested Data' : '多级嵌套 JSON 示例' }}</span>
             </button>
-            <div v-if="showSampleMenu" class="sample-menu">
-              <button type="button" class="menu-item" @click="loadSample('json')">
-                <span class="menu-badge mono">JSON</span>
-                <span>{{ locale === 'en' ? 'Users & Nested Data' : '多级嵌套 JSON 示例' }}</span>
-              </button>
-              <button type="button" class="menu-item" @click="loadSample('json5')">
-                <span class="menu-badge mono">JSON5</span>
-                <span>{{ locale === 'en' ? 'Comments & Trailing Commas' : '含注释与尾逗号 JSON5' }}</span>
-              </button>
-              <button type="button" class="menu-item" @click="loadSample('broken')">
-                <span class="menu-badge mono">FIX</span>
-                <span>{{ locale === 'en' ? 'Broken JSON Repair Demo' : '畸形 JSON 修复示例' }}</span>
-              </button>
-              <button type="button" class="menu-item" @click="loadSample('ndjson')">
-                <span class="menu-badge mono">NDJSON</span>
-                <span>{{ locale === 'en' ? 'Newline-Delimited Logs' : 'NDJSON 日志流示例' }}</span>
-              </button>
-            </div>
+            <button type="button" class="menu-item" @click="loadSample('json5')">
+              <span class="menu-badge mono">JSON5</span>
+              <span>{{ locale === 'en' ? 'Comments & Trailing Commas' : '含注释与尾逗号 JSON5' }}</span>
+            </button>
+            <button type="button" class="menu-item" @click="loadSample('broken')">
+              <span class="menu-badge mono">FIX</span>
+              <span>{{ locale === 'en' ? 'Broken JSON Repair Demo' : '畸形 JSON 修复示例' }}</span>
+            </button>
+            <button type="button" class="menu-item" @click="loadSample('ndjson')">
+              <span class="menu-badge mono">NDJSON</span>
+              <span>{{ locale === 'en' ? 'Newline-Delimited Logs' : 'NDJSON 日志流示例' }}</span>
+            </button>
           </div>
         </div>
 
@@ -1604,6 +1627,7 @@ onBeforeUnmount(() => {
 }
 
 .tab-item:hover .tab-close,
+.tab-close:focus-visible,
 .tab-item.active .tab-close {
   opacity: 1;
 }
@@ -1630,8 +1654,9 @@ onBeforeUnmount(() => {
 }
 
 .sample-menu {
-  position: fixed;
-  top: 40px;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
   z-index: 60;
   min-width: 210px;
   padding: 4px;
@@ -1927,6 +1952,7 @@ onBeforeUnmount(() => {
     bottom: 0;
     left: 0;
     width: 176px !important;
+    visibility: hidden;
     transform: translateX(-100%);
     transition: transform 180ms ease;
     z-index: 40;
@@ -1934,6 +1960,7 @@ onBeforeUnmount(() => {
   }
 
   .workbench-nav.mobile-open {
+    visibility: visible;
     transform: translateX(0);
   }
 
