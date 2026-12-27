@@ -58,7 +58,6 @@ export interface WorkspaceState {
 
 const STORAGE_KEY = 'funjson.workspace.v1'
 const WORKSPACE_VERSION = 1
-const MAX_PERSISTED_CONTENT_LEN = 250_000
 const DEFAULT_MAX_HISTORY = 20
 const VALID_FORMATS = new Set<string>(DATA_FORMATS.map((f) => f.id))
 const VALID_TOOLS = new Set<string>(['repair', 'types', 'jsonpath', 'naming'])
@@ -305,19 +304,20 @@ function getSafeStorage(): Storage | null {
   return null
 }
 
-export function loadWorkspace(): WorkspaceState {
+export function loadWorkspace(onReadError?: () => void): WorkspaceState {
   const fallback = createDefaultWorkspace()
   const storage = getSafeStorage()
   if (!storage) {
+    onReadError?.()
     return fallback
   }
 
   try {
     const raw = storage.getItem(STORAGE_KEY)
-    if (!raw) return fallback
+    if (raw === null) return fallback
     const parsed = JSON.parse(raw) as Partial<WorkspaceState>
-    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.tabs) || parsed.tabs.length === 0) {
-      return fallback
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.tabs) || parsed.tabs.length === 0 || parsed.version !== WORKSPACE_VERSION) {
+      throw new Error('Invalid workspace')
     }
 
     const tabs: TabItem[] = parsed.tabs
@@ -339,7 +339,10 @@ export function loadWorkspace(): WorkspaceState {
         }),
       )
 
-    if (tabs.length === 0) return fallback
+    if (tabs.length !== parsed.tabs.length || new Set(tabs.map(tab => tab.id)).size !== tabs.length ||
+        parsed.tabs.some(tab => typeof tab.content !== 'string' || typeof tab.diffRight !== 'string')) {
+      throw new Error('Invalid tabs')
+    }
 
     const defaults = createDefaultSettings()
     const rawSettings = parsed.settings ?? ({} as Partial<FunJsonSettings>)
@@ -379,39 +382,19 @@ export function loadWorkspace(): WorkspaceState {
       settings,
     }
   } catch {
+    onReadError?.()
     return fallback
   }
 }
 
-export function saveWorkspace(state: WorkspaceState): void {
+export function saveWorkspace(state: WorkspaceState): boolean {
   const storage = getSafeStorage()
-  if (!storage) return
-  const sanitizedTabs = state.tabs.map((tab) => ({
-    ...tab,
-    content: tab.content.slice(0, MAX_PERSISTED_CONTENT_LEN),
-    diffRight: tab.diffRight.slice(0, MAX_PERSISTED_CONTENT_LEN),
-    history: tab.history
-      .slice(0, DEFAULT_MAX_HISTORY)
-      .filter((entry) => entry.content.length <= 50_000),
-  }))
-
-  const payload: WorkspaceState = {
-    ...state,
-    version: WORKSPACE_VERSION,
-    tabs: sanitizedTabs,
-  }
-
+  if (!storage) return false
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(payload))
+    // A failed setItem leaves the previous complete snapshot intact.
+    storage.setItem(STORAGE_KEY, JSON.stringify(state))
+    return true
   } catch {
-    try {
-      const compact: WorkspaceState = {
-        ...payload,
-        tabs: sanitizedTabs.map((tab) => ({ ...tab, history: [] })),
-      }
-      storage.setItem(STORAGE_KEY, JSON.stringify(compact))
-    } catch {
-      // ignore storage quota errors
-    }
+    return false
   }
 }

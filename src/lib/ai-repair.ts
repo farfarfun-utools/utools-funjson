@@ -49,6 +49,21 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
   }
 }
 
+export function repairTarget(config: AiConfig): string {
+  if (config.provider === 'utools-ai') return 'uTools AI'
+  if (config.provider === 'local') return ''
+  try { return new URL(config.baseUrl ?? '').host } catch { return '' }
+}
+
+export function confirmRepair(config: AiConfig, locale: string): boolean {
+  if (config.provider === 'local') return true
+  const target = repairTarget(config)
+  if (!target) throw new Error(locale === 'en' ? 'Invalid API address' : '请检查 API 地址')
+  return window.confirm(locale === 'en'
+    ? `Send the full input to ${target} for repair?`
+    : `将把全部待修复文本发送到 ${target}，确认继续？`)
+}
+
 async function callUtoolsAi(input: string, config: AiConfig): Promise<string> {
   const api = typeof window !== 'undefined' ? window.utools : undefined
   if (!api || typeof api.ai !== 'function') {
